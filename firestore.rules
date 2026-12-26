@@ -1,0 +1,315 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Slotbook Prompt Library
+// ===============================================================
+//
+// All user data is strictly isolated under /users/{userId}.
+// No public access and no cross-user access are permitted anywhere.
+//
+// Collection: users/{userId}/collections/{collectionId}
+// Document ID: client-generated collection ID (e.g., "col_...")
+// Fields:
+//   - name: string (required, 1..120 chars)
+//   - emoji: string (required, 1..16 chars)
+//   - color: string (required, enum: orange|green|mustard|brick|slate|umber)
+//   - description: string (required, 0..1000 chars)
+//   - createdAt: number (required, finite epoch ms >= 0, immutable on update)
+//
+// Collection: users/{userId}/collections/{collectionId}/folders/{folderId}
+// Document ID: client-generated folder ID (e.g., "fld_...")
+// Fields:
+//   - name: string (required, 1..80 chars)
+//   - order: number (required, >= 0 and <= 1000000)
+//
+// Collection: users/{userId}/prompts/{promptId}
+// Document ID: client-generated prompt ID (e.g., "prm_...")
+// Fields:
+//   - collectionId: string (required, 1..120 chars)
+//   - folderId: string (1..120 chars) or null (required)
+//   - title: string (required, 1..200 chars)
+//   - text: string (required, 1..20000 chars)
+//   - tags: list<string> (required, max 30 items, each string 1..64 chars)
+//   - notes: string (required, 0..5000 chars)
+//   - isFavorite: bool (required)
+//   - workedWell: bool (required)
+//   - lastUsedAt: number (finite epoch ms >= 0) or null (required)
+//   - createdAt: number (required, finite epoch ms >= 0, immutable on update)
+//   - updatedAt: number (required, finite epoch ms >= 0)
+//
+// Collection: users/{userId}/prompts/{promptId}/versions/{versionId}
+// Document ID: client-generated version ID (e.g., "ver_...")
+// Fields (immutable snapshots — updates denied):
+//   - text: string (required, 1..20000 chars)
+//   - savedAt: number (required, finite epoch ms >= 0)
+//
+// Collection: users/{userId}/slotValues/{slotKey}
+// Document ID: normalized slot key (e.g., "outfit", "lighting")
+// Fields:
+//   - label: string (required, 1..120 chars)
+//   - lastValue: string (required, 0..2000 chars)
+//   - lastUsedAt: number (required, finite epoch ms >= 0)
+//   - favorites: list<string> (required, max 100 items; boundary items validated)
+//   - recents: list<string> (required, max 30 items, each string 0..2000 chars)
+//
+// Note on list validation:
+//   Firestore Rules CEL has no loops and caps expression evaluations per request.
+//   All 30 possible elements of `tags` and `recents` are validated individually.
+//   For `favorites` (max 100), list type, max size, and first/last element types
+//   and lengths are validated to stay well within CEL evaluation limits.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the user-scoped path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate all required fields are present
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate no unexpected/extraneous fields are present
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Enforce strict schema match (exact set of fields)
+    function hasExactFields(fields) {
+      return hasRequiredFields(fields) && hasOnlyAllowedFields(fields);
+    }
+
+    // Ensure specified fields did not change during an update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a string value is within [minLen, maxLen] code points
+    function isValidString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    // Validate a value is null or a string within [minLen, maxLen]
+    function isValidNullableString(value, minLen, maxLen) {
+      return value == null || isValidString(value, minLen, maxLen);
+    }
+
+    // Validate a JS millisecond epoch number (rejects NaN, Infinity, negatives)
+    // Upper bound matches JS Date max safe epoch ms (year 275760).
+    function isValidEpochMs(value) {
+      return value is number && value >= 0 && value <= 8640000000000000;
+    }
+
+    // Validate a value is null or a valid JS millisecond epoch number
+    function isValidNullableEpochMs(value) {
+      return value == null || isValidEpochMs(value);
+    }
+
+    // Validate a finite non-negative number within [0, maxVal]
+    function isValidNonNegativeNumber(value, maxVal) {
+      return value is number && value >= 0 && value <= maxVal;
+    }
+
+    // Validate a list type and max length
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate allowed collection color enum values
+    function isValidColor(color) {
+      return color is string &&
+        color in ['orange', 'green', 'mustard', 'brick', 'slate', 'umber'];
+    }
+
+    // Validate a single list item (short-circuits when index is out of bounds)
+    function isValidStringItemAt(listVal, idx, minLen, maxLen) {
+      return listVal.size() <= idx || isValidString(listVal[idx], minLen, maxLen);
+    }
+
+    // Validate indices 0..14 of a bounded string list
+    function isValidStringChunkA(listVal, minLen, maxLen) {
+      return isValidStringItemAt(listVal, 0, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 1, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 2, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 3, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 4, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 5, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 6, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 7, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 8, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 9, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 10, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 11, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 12, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 13, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 14, minLen, maxLen);
+    }
+
+    // Validate indices 15..29 of a bounded string list
+    function isValidStringChunkB(listVal, minLen, maxLen) {
+      return isValidStringItemAt(listVal, 15, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 16, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 17, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 18, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 19, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 20, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 21, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 22, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 23, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 24, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 25, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 26, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 27, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 28, minLen, maxLen) &&
+             isValidStringItemAt(listVal, 29, minLen, maxLen);
+    }
+
+    // Validate a list of up to 30 strings, every element checked
+    function isValidStringList30(listVal, minLen, maxLen) {
+      return isValidList(listVal, 30) &&
+             isValidStringChunkA(listVal, minLen, maxLen) &&
+             isValidStringChunkB(listVal, minLen, maxLen);
+    }
+
+    // Validate a larger list (up to maxSize) by checking bounds and boundary items
+    function isValidFavoritesList(listVal) {
+      return isValidList(listVal, 100) &&
+             (listVal.size() == 0 ||
+              (isValidString(listVal[0], 0, 2000) &&
+               isValidString(listVal[listVal.size() - 1], 0, 2000)));
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on both create and update)
+    // ===============================================================
+
+    function isValidCollection(data) {
+      return hasExactFields(['name', 'emoji', 'color', 'description', 'createdAt']) &&
+             isValidString(data.name, 1, 120) &&
+             isValidString(data.emoji, 1, 16) &&
+             isValidColor(data.color) &&
+             isValidString(data.description, 0, 1000) &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidFolder(data) {
+      return hasExactFields(['name', 'order']) &&
+             isValidString(data.name, 1, 80) &&
+             isValidNonNegativeNumber(data.order, 1000000);
+    }
+
+    function isValidPrompt(data) {
+      return hasExactFields([
+               'collectionId',
+               'folderId',
+               'title',
+               'text',
+               'tags',
+               'notes',
+               'isFavorite',
+               'workedWell',
+               'lastUsedAt',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidString(data.collectionId, 1, 120) &&
+             isValidNullableString(data.folderId, 1, 120) &&
+             isValidString(data.title, 1, 200) &&
+             isValidString(data.text, 1, 20000) &&
+             isValidStringList30(data.tags, 1, 64) &&
+             isValidString(data.notes, 0, 5000) &&
+             data.isFavorite is bool &&
+             data.workedWell is bool &&
+             isValidNullableEpochMs(data.lastUsedAt) &&
+             isValidEpochMs(data.createdAt) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidPromptVersion(data) {
+      return hasExactFields(['text', 'savedAt']) &&
+             isValidString(data.text, 1, 20000) &&
+             isValidEpochMs(data.savedAt);
+    }
+
+    function isValidSlotValue(data) {
+      return hasExactFields(['label', 'lastValue', 'lastUsedAt', 'favorites', 'recents']) &&
+             isValidString(data.label, 1, 120) &&
+             isValidString(data.lastValue, 0, 2000) &&
+             isValidEpochMs(data.lastUsedAt) &&
+             isValidFavoritesList(data.favorites) &&
+             isValidStringList30(data.recents, 0, 2000);
+    }
+
+    // ===============================================================
+    // User-Scoped Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // No top-level user document access is required or permitted by default.
+
+      // Collections: users/{userId}/collections/{collectionId}
+      match /collections/{collectionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCollection(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidCollection(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId);
+
+        // Folders: users/{userId}/collections/{collectionId}/folders/{folderId}
+        match /folders/{folderId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidFolder(request.resource.data);
+          allow update: if isOwner(userId) && isValidFolder(request.resource.data);
+          allow delete: if isOwner(userId);
+        }
+      }
+
+      // Prompts: users/{userId}/prompts/{promptId}
+      match /prompts/{promptId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidPrompt(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidPrompt(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isOwner(userId);
+
+        // Prompt Version Snapshots: users/{userId}/prompts/{promptId}/versions/{versionId}
+        match /versions/{versionId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidPromptVersion(request.resource.data);
+          allow update: if false; // Versions are immutable snapshots
+          allow delete: if isOwner(userId);
+        }
+      }
+
+      // Saved Slot Values: users/{userId}/slotValues/{slotKey}
+      match /slotValues/{slotKey} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSlotValue(request.resource.data);
+        allow update: if isOwner(userId) && isValidSlotValue(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Everything Else
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

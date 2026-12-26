@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var stored = localStorage.getItem('color-scheme');
+        if (stored === 'light' || stored === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = stored;
+        }
+      } catch (e) {}
+    </script>
+    <title>Slotbook — Prompt Library</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='24' y='26' width='86' height='88' rx='10' fill='%23C2501E' stroke='%231F1B16' stroke-width='6'/%3E%3Crect x='40' y='44' width='54' height='16' rx='4' fill='%231F1B16'/%3E%3Crect x='45' y='12' width='44' height='40' rx='6' fill='%23FBF8F2' stroke='%231F1B16' stroke-width='5'/%3E%3Crect x='45' y='12' width='44' height='12' rx='5' fill='%23C2501E' stroke='%231F1B16' stroke-width='5'/%3E%3Cline x1='12' y1='42' x2='28' y2='42' stroke='%231F1B16' stroke-width='6' stroke-linecap='round'/%3E%3Cline x1='12' y1='64' x2='28' y2='64' stroke='%231F1B16' stroke-width='6' stroke-linecap='round'/%3E%3Cline x1='12' y1='86' x2='28' y2='86' stroke='%231F1B16' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Fraunces:opsz,wght@9..144,600;9..144,700;9..144,800;9..144,900&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
